@@ -1,7 +1,7 @@
 {
   "name": "@yrzhao/aves-node",
-  "version": "1.1.0",
-  "description": "WebRTC signaling server library for Node.js",
+  "version": "1.2.0",
+  "description": "Production-grade WebRTC signaling server library for Node.js",
   "main": "dist/index.js",
   "module": "dist/esm/index.js",
   "types": "dist/index.d.ts",
@@ -21,12 +21,14 @@
     "build:cjs": "tsc --module commonjs --outDir dist && cp dist/index.js dist/index.cjs || true",
     "build:esm": "tsc --module esnext --outDir dist/esm && node scripts/fix-esm-imports.js dist/esm",
     "build:types": "tsc --declaration --emitDeclarationOnly --outDir dist",
+    "typecheck": "tsc --noEmit",
     "test": "jest",
     "test:watch": "jest --watch",
-    "test:coverage": "jest --coverage"
+    "test:coverage": "jest --coverage",
+    "prepublishOnly": "npm run typecheck && npm run test:coverage && npm run build"
   },
   "dependencies": {
-    "ws": "^8.16.0"
+    "ws": "^8.18.0"
   },
   "peerDependencies": {
     "ioredis": "^5.0.0",
@@ -70,10 +72,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yrzhao/aves.git"
+    "url": "git+https://github.com/yrZhaoweb/aves-node.git"
   },
   "bugs": {
-    "url": "https://github.com/yrzhao/aves/issues"
+    "url": "https://github.com/yrZhaoweb/aves-node/issues"
   },
-  "homepage": "https://github.com/yrzhao/aves#readme"
+  "homepage": "https://github.com/yrZhaoweb/aves-node#readme"
 }
