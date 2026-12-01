@@ -5,12 +5,13 @@
  */
 
 // Main server class
-export { AvesServer } from "./core/AvesServer";
+export { AvesServer, redactSensitive } from "./core/AvesServer";
 
 // Core components (for advanced usage)
 export { AvesError } from "./core/AvesError";
 export type { AvesErrorCode } from "./core/AvesError";
 export { RoomManager } from "./core/RoomManager";
+export type { JoinRoomOutcome } from "./core/RoomManager";
 export { SignalingHandler } from "./core/SignalingHandler";
 export { RateLimiter } from "./core/RateLimiter";
 
@@ -19,6 +20,7 @@ export type { IDataStorage } from "./storage/IDataStorage";
 export { BaseStorage } from "./storage/BaseStorage";
 export { MemoryStorage } from "./storage/MemoryStorage";
 export { RedisStorage } from "./storage/RedisStorage";
+export type { RedisStorageOptions } from "./storage/RedisStorage";
 export { MongoStorage } from "./storage/MongoStorage";
 export type { MongoStorageOptions } from "./storage/MongoStorage";
 
@@ -45,7 +47,12 @@ export { toRoomData, toParticipantData } from "./storage/StorageEvents";
 // Type definitions
 export type {
   Participant,
+  AuthContext,
+  AuthResult,
+  RoomActionContext,
+  RateLimitConfig,
   AvesServerConfig,
+  AvesLogger,
   HealthStatus,
   ServerMetrics,
   MongoConfig,

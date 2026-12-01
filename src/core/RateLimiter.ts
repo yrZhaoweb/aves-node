@@ -1,44 +1,70 @@
+interface RateLimitBucket {
+  tokens: number;
+  lastRefill: number;
+  violations: number;
+  lastViolationAt: number;
+}
+
+const DEFAULT_MAX_BUCKETS = 100_000;
+const DEFAULT_VIOLATION_DECAY_MS = 60_000;
+
 /**
- * Token-bucket rate limiter for WebSocket message handling.
- *
- * Each client is identified by a key (typically its IP address). The bucket
- * starts with `maxTokens` and refills at `refillRate` tokens per second.
- * When a client exceeds the limit, `consume` returns false and the message
- * should be rejected.
- *
- * Idle buckets are pruned periodically to avoid unbounded memory growth.
+ * Token-bucket rate limiter with bounded memory (LRU eviction) and decaying
+ * violation tracking for WebSocket message handling.
  */
 export class RateLimiter {
-  private buckets = new Map<
-    string,
-    { tokens: number; lastRefill: number }
-  >();
+  private buckets = new Map<string, RateLimitBucket>();
 
   constructor(
     private maxTokens: number = 60,
     private refillRate: number = 10,
+    private maxBuckets: number = DEFAULT_MAX_BUCKETS,
+    private violationDecayMs: number = DEFAULT_VIOLATION_DECAY_MS,
   ) {}
 
   /**
    * Attempt to consume a token for the given key.
-   * Returns true if the request is allowed, false if rate-limited.
+   * Returns true if allowed, false if rate-limited (incrementing violation counter).
    */
   consume(key: string): boolean {
     const now = Date.now();
-    const bucket = this.buckets.get(key) ?? {
+    const existing = this.buckets.get(key);
+    const bucket: RateLimitBucket = existing ?? {
       tokens: this.maxTokens,
       lastRefill: now,
+      violations: 0,
+      lastViolationAt: 0,
     };
 
-    // Refill tokens based on elapsed time
-    const elapsed = (now - bucket.lastRefill) / 1000;
+    const elapsed = Math.max(0, (now - bucket.lastRefill) / 1000);
     bucket.tokens = Math.min(
       this.maxTokens,
       bucket.tokens + elapsed * this.refillRate,
     );
     bucket.lastRefill = now;
 
+    // Decay violations only after a quiet window without rate-limit hits.
+    if (
+      bucket.violations > 0 &&
+      this.violationDecayMs > 0 &&
+      now - bucket.lastViolationAt >= this.violationDecayMs
+    ) {
+      bucket.violations = 0;
+    }
+
+    // Refresh insertion order for O(1) LRU eviction.
+    if (existing) {
+      this.buckets.delete(key);
+    } else if (this.maxBuckets > 0 && this.buckets.size >= this.maxBuckets) {
+      const oldestKey = this.buckets.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.buckets.delete(oldestKey);
+      }
+    }
+
     if (bucket.tokens < 1) {
+      bucket.violations += 1;
+      bucket.lastViolationAt = now;
       this.buckets.set(key, bucket);
       return false;
     }
@@ -48,9 +74,25 @@ export class RateLimiter {
     return true;
   }
 
+  getViolations(key: string): number {
+    const bucket = this.buckets.get(key);
+    if (!bucket) return 0;
+    if (
+      bucket.violations > 0 &&
+      this.violationDecayMs > 0 &&
+      Date.now() - bucket.lastViolationAt >= this.violationDecayMs
+    ) {
+      return 0;
+    }
+    return bucket.violations;
+  }
+
+  clear(key: string): void {
+    this.buckets.delete(key);
+  }
+
   /**
    * Remove buckets that haven't been accessed recently.
-   * Call periodically (e.g. every 60 seconds) to prevent memory leaks.
    */
   prune(olderThanMs: number = 60_000): void {
     const cutoff = Date.now() - olderThanMs;

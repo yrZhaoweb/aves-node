@@ -6,9 +6,15 @@ import {
   RTCIceCandidateInit,
 } from "../types/types";
 
+const MAX_PEER_ID_LENGTH = 128;
+const MAX_SDP_LENGTH = 65_536;
+const MAX_CANDIDATE_LENGTH = 2_048;
+const MAX_SDP_MID_LENGTH = 256;
+const MAX_USERNAME_FRAGMENT_LENGTH = 256;
+
 /**
- * SignalingHandler processes and forwards WebRTC signaling messages
- * between participants in a room
+ * SignalingHandler processes, sanitizes, and forwards WebRTC signaling messages
+ * between participants in a room.
  */
 export class SignalingHandler {
   private roomManager: RoomManager;
@@ -31,13 +37,13 @@ export class SignalingHandler {
   }
 
   /**
-   * Handle and forward an offer message to the target peer
-   * Requirements: 9.1, 9.4
+   * Handle and forward an offer message to the target peer.
    */
   async handleOffer(
     fromId: string,
     targetId: string,
     offer: RTCSessionDescriptionInit,
+    knownRoomId?: string,
   ): Promise<void> {
     if (!this.validateOffer(offer)) {
       this.emitError(
@@ -45,22 +51,31 @@ export class SignalingHandler {
       );
       return;
     }
-    await this.forwardMessage(targetId, {
+    // Forward only whitelisted SDP fields to prevent payload smuggling/amplification.
+    const sanitizedOffer: RTCSessionDescriptionInit = {
       type: "offer",
-      fromId,
+      sdp: offer.sdp,
+    };
+    await this.forwardMessage(
       targetId,
-      offer,
-    });
+      {
+        type: "offer",
+        fromId,
+        targetId,
+        offer: sanitizedOffer,
+      },
+      knownRoomId,
+    );
   }
 
   /**
-   * Handle and forward an answer message to the target peer
-   * Requirements: 9.2, 9.4
+   * Handle and forward an answer message to the target peer.
    */
   async handleAnswer(
     fromId: string,
     targetId: string,
     answer: RTCSessionDescriptionInit,
+    knownRoomId?: string,
   ): Promise<void> {
     if (!this.validateAnswer(answer)) {
       this.emitError(
@@ -68,22 +83,30 @@ export class SignalingHandler {
       );
       return;
     }
-    await this.forwardMessage(targetId, {
+    const sanitizedAnswer: RTCSessionDescriptionInit = {
       type: "answer",
-      fromId,
+      sdp: answer.sdp,
+    };
+    await this.forwardMessage(
       targetId,
-      answer,
-    });
+      {
+        type: "answer",
+        fromId,
+        targetId,
+        answer: sanitizedAnswer,
+      },
+      knownRoomId,
+    );
   }
 
   /**
-   * Handle and forward an ICE candidate to the target peer
-   * Requirements: 9.3, 9.4
+   * Handle and forward an ICE candidate to the target peer.
    */
   async handleIceCandidate(
     fromId: string,
     targetId: string,
     candidate: RTCIceCandidateInit,
+    knownRoomId?: string,
   ): Promise<void> {
     if (!this.validateIceCandidate(candidate)) {
       this.emitError(
@@ -91,22 +114,37 @@ export class SignalingHandler {
       );
       return;
     }
-    await this.forwardMessage(targetId, {
-      type: "ice-candidate",
-      fromId,
+    const sanitizedCandidate: RTCIceCandidateInit = {
+      candidate: candidate.candidate,
+      ...(candidate.sdpMid !== undefined ? { sdpMid: candidate.sdpMid } : {}),
+      ...(candidate.sdpMLineIndex !== undefined
+        ? { sdpMLineIndex: candidate.sdpMLineIndex }
+        : {}),
+      ...(candidate.usernameFragment !== undefined
+        ? { usernameFragment: candidate.usernameFragment }
+        : {}),
+    };
+    await this.forwardMessage(
       targetId,
-      candidate,
-    });
+      {
+        type: "ice-candidate",
+        fromId,
+        targetId,
+        candidate: sanitizedCandidate,
+      },
+      knownRoomId,
+    );
   }
 
   /**
-   * Common logic to forward a signaling message to target user
+   * Common logic to forward a signaling message to target user.
    */
   private async forwardMessage(
     targetId: string,
     message: SignalingMessage,
+    knownRoomId?: string,
   ): Promise<void> {
-    await this.roomManager.sendToUser(targetId, message);
+    await this.roomManager.sendToUser(targetId, message, knownRoomId);
   }
 
   /**
@@ -138,13 +176,15 @@ export class SignalingHandler {
     return (
       typeof fromId === "string" &&
       fromId.trim().length > 0 &&
+      fromId.length <= MAX_PEER_ID_LENGTH &&
       typeof targetId === "string" &&
-      targetId.trim().length > 0
+      targetId.trim().length > 0 &&
+      targetId.length <= MAX_PEER_ID_LENGTH
     );
   }
 
   /**
-   * Validate a session description (offer or answer) has required fields
+   * Validate a session description (offer or answer) has required fields.
    */
   private validateSessionDescription(
     description: unknown,
@@ -158,7 +198,8 @@ export class SignalingHandler {
     return !!(
       record.type === expectedType &&
       typeof record.sdp === "string" &&
-      record.sdp.length > 0
+      record.sdp.length > 0 &&
+      record.sdp.length <= MAX_SDP_LENGTH
     );
   }
 
@@ -171,7 +212,7 @@ export class SignalingHandler {
   }
 
   /**
-   * Validate an ICE candidate has required fields
+   * Validate an ICE candidate has required fields.
    */
   private validateIceCandidate(candidate: unknown): boolean {
     if (!candidate || typeof candidate !== "object") {
@@ -181,16 +222,25 @@ export class SignalingHandler {
     const record = candidate as Record<string, unknown>;
     const sdpMid = record.sdpMid;
     const sdpMLineIndex = record.sdpMLineIndex;
+    const usernameFragment = record.usernameFragment;
 
     return !!(
       typeof record.candidate === "string" &&
       record.candidate.length > 0 &&
-      (sdpMid === undefined || sdpMid === null || typeof sdpMid === "string") &&
+      record.candidate.length <= MAX_CANDIDATE_LENGTH &&
+      (sdpMid === undefined ||
+        sdpMid === null ||
+        (typeof sdpMid === "string" && sdpMid.length <= MAX_SDP_MID_LENGTH)) &&
       (sdpMLineIndex === undefined ||
         sdpMLineIndex === null ||
         (typeof sdpMLineIndex === "number" &&
           Number.isInteger(sdpMLineIndex) &&
-          sdpMLineIndex >= 0))
+          sdpMLineIndex >= 0 &&
+          sdpMLineIndex <= 1024)) &&
+      (usernameFragment === undefined ||
+        usernameFragment === null ||
+        (typeof usernameFragment === "string" &&
+          usernameFragment.length <= MAX_USERNAME_FRAGMENT_LENGTH))
     );
   }
 }

@@ -342,6 +342,10 @@ describe("AvesServer", () => {
         ),
       );
       await waitForMessages();
+      const firstJoinResponse = JSON.parse((ws1 as any).sentMessages[1]);
+      const reconnectToken = firstJoinResponse.reconnectToken as string;
+      expect(typeof reconnectToken).toBe("string");
+      expect(reconnectToken.length).toBeGreaterThan(0);
 
       (ws2 as any).emit(
         "message",
@@ -371,6 +375,7 @@ describe("AvesServer", () => {
             roomId,
             userId: "user1",
             userName: "Alice",
+            reconnectToken,
             requestId: "rejoin-1",
           }),
         ),
@@ -382,6 +387,7 @@ describe("AvesServer", () => {
         type: "room-joined",
         participants: [{ id: "user2", name: "Bob" }],
         userId: "user1",
+        reconnectToken: expect.any(String),
         requestId: "rejoin-1",
       });
 
@@ -1273,7 +1279,7 @@ describe("AvesServer", () => {
       expect(JSON.parse((smallWs as any).sentMessages[0])).toEqual(
         expect.objectContaining({
           type: "error",
-          code: "INVALID_MESSAGE_FORMAT",
+          code: "MESSAGE_TOO_LARGE",
           message: "Message exceeds maximum size of 8 bytes",
         }),
       );
@@ -1384,7 +1390,7 @@ describe("AvesServer", () => {
       expect(JSON.parse((ws as any).sentMessages[0])).toEqual(
         expect.objectContaining({
           type: "error",
-          message: "storage write failed",
+          message: "Internal server error",
           code: "SERVER_ERROR",
           stage: "server",
           retryable: true,
@@ -1888,14 +1894,16 @@ describe("AvesServer", () => {
       // is properly set and the server is operational.
       expect(health.rooms).toBeGreaterThanOrEqual(2);
 
-      // Leave room 1
+      // Leave room 1: when roomTimeout > 0, empty room is retained with lastEmptyAt
+      // until roomTimeout elapses rather than being deleted immediately.
       const leaveMsg = { type: "leave-room", userId: "user-cleanup" };
       (ws as any).emit("message", Buffer.from(JSON.stringify(leaveMsg)));
       await waitForMessages();
 
-      // Room 1 should be deleted (last leave)
       roomInfo = await cleanupServer.getRoomInfo(roomId);
-      expect(roomInfo).toBeNull();
+      expect(roomInfo).not.toBeNull();
+      expect(roomInfo?.participantCount).toBe(0);
+      expect(typeof roomInfo?.lastEmptyAt).toBe("number");
 
       cleanupServer.close();
     });

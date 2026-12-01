@@ -63,7 +63,14 @@ describe("AvesServer optional storage dependencies", () => {
       await expect(server.getHealth()).resolves.toEqual(
         expect.objectContaining({ storage: "mongodb" }),
       );
-      expect(MongoClient).toHaveBeenCalledWith("mongodb://localhost:27017");
+      expect(MongoClient).toHaveBeenCalledWith(
+        "mongodb://localhost:27017",
+        expect.objectContaining({
+          serverSelectionTimeoutMS: 5000,
+          socketTimeoutMS: 15000,
+          maxPoolSize: 50,
+        }),
+      );
       expect(connect).toHaveBeenCalledTimes(1);
       expect(db.collection).toHaveBeenCalledWith("custom_rooms");
       expect(db.collection).toHaveBeenCalledWith("custom_user_rooms");
