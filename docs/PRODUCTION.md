@@ -1,12 +1,12 @@
 # aves-node Production Guide
 
-`@yrzhao/aves-node` is the signaling layer for Aves. It coordinates rooms and WebRTC negotiation but does not relay WebRTC media or data.
+`@yrzhao/aves-node` is the signaling layer for Aves. It coordinates authentication, rooms, and WebRTC negotiation without relaying media or data-channel traffic.
 
-## TLS And Reverse Proxy
+## TLS, Reverse Proxy & Payload Limits
 
-Terminate TLS at your load balancer or reverse proxy and forward WebSocket upgrades to the Node.js process.
-
-Nginx example:
+1. Terminate TLS at your load balancer/reverse proxy (`wss://`).
+2. Always pass `req` into `aves.handleConnection(ws, req)` and enable `trustProxy: true` behind Nginx/ALB/Cloudflare (or provide a custom `rateLimit.keyGenerator`).
+3. Always configure `WebSocketServer({ maxPayload })` to match `AvesServer`'s `maxMessageSize` so oversized frames are rejected at the transport layer before buffering into memory.
 
 ```nginx
 location / {
@@ -15,101 +15,41 @@ location / {
   proxy_set_header Upgrade $http_upgrade;
   proxy_set_header Connection "upgrade";
   proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
   proxy_read_timeout 3600s;
   proxy_send_timeout 3600s;
 }
 ```
 
-Browsers should connect with `wss://`.
+## Authentication & Authorization
 
-## Authentication
-
-Aves validates signaling ownership after a socket joins a room: `fromId` must match the user bound to that WebSocket, and target peers must be in the same room.
-
-Product authentication is still your responsibility. Common patterns:
-
-- Validate a session/JWT before accepting the WebSocket upgrade.
-- Put authenticated user identity into the generated or requested Aves user ID.
-- Validate room access before forwarding `join-room` into Aves.
-- Use room passwords only as lightweight access control, not account auth.
-
-## Rate Limits And Message Size
-
-Defaults:
-
-- `rateLimit.maxTokens`: `60`
-- `rateLimit.refillRate`: `10`
-- `maxMessageSize`: `65536`
-
-For a public demo, a larger burst can be comfortable:
+Configure `authHandler` and `authorizeRoomAction` to enforce verified user identities:
 
 ```ts
-new AvesServer({
-  rateLimit: { maxTokens: 120, refillRate: 30 },
-  maxMessageSize: 256 * 1024,
-});
-```
-
-Do not set unlimited message sizes. Signaling messages should be small.
-
-## Room Cleanup
-
-Use `roomTimeout` to remove empty rooms after a grace period:
-
-```ts
-new AvesServer({
-  roomTimeout: 5 * 60 * 1000,
-});
-```
-
-`reconnectGraceMs` controls how long a disconnected participant remains present before `user-left` is broadcast. This reduces flicker during page refreshes and transient network changes.
-
-## Observability
-
-Use a structured logger:
-
-```ts
-new AvesServer({
-  logger: {
-    debug: (message, context) => logger.debug(context, message),
-    info: (message, context) => logger.info(context, message),
-    warn: (message, context) => logger.warn(context, message),
-    error: (message, context) => logger.error(context, message),
+const aves = new AvesServer({
+  authHandler: async ({ token }) => {
+    const user = await verifyJwt(token);
+    if (!user) return false;
+    return { authenticated: true, userId: user.id, userName: user.name };
+  },
+  authorizeRoomAction: async ({ action, roomId, auth }) => {
+    return canUserPerform(auth?.userId, action, roomId);
   },
 });
 ```
 
-Expose health and metrics from your HTTP server:
+- When `authHandler` returns a `userId`, `AvesServer` binds that canonical ID to the connection and ignores client-spoofed `userId` values.
+- Clients can pass tokens via `Authorization: Bearer <token>`, `?token=<token>`, or the initial `{ type: "auth", token }` signaling message (recommended for browsers to keep tokens out of URL access logs).
 
-```ts
-app.get("/health", async (_req, res) => res.json(await aves.getHealth()));
-app.get("/metrics", async (_req, res) => res.json(await aves.getMetrics()));
-```
+## DoS Protection & Liveness
 
-## Multi-Instance Deployment
+- `rateLimit`: `{ maxTokens: 120, refillRate: 30, maxViolations: 10 }` (returns `RATE_LIMITED` and closes abusive connections after `maxViolations`).
+- `maxConnections` & `maxRooms`: Cap concurrent sockets and rooms.
+- `heartbeatIntervalMs: 30_000`: Periodically pings sockets and terminates half-open dead TCP connections.
+- `debug: false`: Keep disabled in production. Even when enabled, passwords, tokens, and DB URI credentials are automatically redacted.
 
-Use `RedisStorage` when more than one Node.js instance may host sockets for the same room. Redis stores room membership and uses pub/sub to forward signaling to the instance that owns the target socket.
+## Multi-Instance Deployment (Redis)
 
-Do not use MongoDB alone for multi-instance realtime signaling. MongoDB storage persists room state, but it does not route live WebSocket messages across instances.
-
-## Graceful Shutdown
-
-Call and await `close()` during process shutdown:
-
-```ts
-process.on("SIGTERM", async () => {
-  await aves.close();
-  process.exit(0);
-});
-```
-
-This clears timers, closes tracked sockets, and closes storage resources that the storage backend owns.
-
-## Deployment Checklist
-
-- WSS works through the reverse proxy.
-- Product auth is enforced before room access.
-- Redis is used for horizontal realtime signaling.
-- Rate limit and message size are configured.
-- Health and metrics endpoints are monitored.
-- Shutdown awaits `aves.close()`.
+- Use `RedisStorage` for horizontal scaling. Keys automatically receive `keyTtlSeconds` (default 3600s) to prevent permanent zombie locks after node crashes.
+- `getHealth()` executes O(1) `SCARD` rather than loading all rooms, making it safe for frequent Kubernetes liveness/readiness probes.
+- During `await aves.close()`, all local participants are cleanly removed from Redis and `user-left` is broadcast to peers on other instances before closing sockets and Redis clients.

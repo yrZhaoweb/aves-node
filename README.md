@@ -1,8 +1,8 @@
 # Aves Node
 
-Node.js WebRTC signaling server library. `@yrzhao/aves-node` manages rooms, participants, and WebRTC signaling messages over WebSocket. It does not relay media, data-channel messages, audio, video, or files.
+Production-grade Node.js WebRTC signaling server library. `@yrzhao/aves-node` manages rooms, participants, authentication/authorization hooks, rate limiting, heartbeats, and WebRTC signaling routing over WebSocket. It does not relay media or data-channel traffic.
 
-Version: `1.1.0`
+Version: `1.2.0`
 
 ## Install
 
@@ -10,7 +10,7 @@ Version: `1.1.0`
 npm install @yrzhao/aves-node ws
 ```
 
-Optional storage backends:
+Optional storage backends (supported in both CommonJS and native Node ESM):
 
 ```bash
 npm install ioredis
@@ -23,153 +23,57 @@ npm install mongodb
 import { WebSocketServer } from "ws";
 import { AvesServer } from "@yrzhao/aves-node";
 
+const maxMessageSize = 256 * 1024;
 const aves = new AvesServer({
+  trustProxy: true,
   roomTimeout: 5 * 60 * 1000,
-  rateLimit: { maxTokens: 120, refillRate: 30 },
-  maxMessageSize: 256 * 1024,
+  reconnectGraceMs: 5_000,
+  heartbeatIntervalMs: 30_000,
+  maxConnections: 5_000,
+  maxRooms: 1_000,
+  maxMessageSize,
+  rateLimit: { maxTokens: 120, refillRate: 30, maxViolations: 10 },
+  authHandler: async ({ token }) => {
+    const user = await verifyJwt(token);
+    if (!user) return false;
+    return { authenticated: true, userId: user.id, userName: user.name };
+  },
 });
 
-const wss = new WebSocketServer({ port: 8080 });
+const wss = new WebSocketServer({ port: 8080, maxPayload: maxMessageSize });
 wss.on("connection", (ws, req) => {
   aves.handleConnection(ws, req);
 });
 ```
 
-## What It Does
+## Key Capabilities
 
-- Creates rooms and tracks participants.
-- Routes SDP offers, SDP answers, and ICE candidates between peers.
-- Enforces same-room signaling and `fromId` authentication per WebSocket connection.
-- Supports room passwords, max capacity, reconnect grace windows, rate limits, message size limits, health, and metrics.
-- Supports Memory, Redis, and MongoDB storage implementations.
-
-## What It Does Not Do
-
-- It does not serve your frontend.
-- It does not terminate TLS by itself. Put it behind HTTPS/WSS infrastructure.
-- It does not relay WebRTC traffic. Media and data flow directly between browsers.
-- It does not provide product authentication. Add auth at your WebSocket boundary or application layer.
-- MongoDB storage is not a realtime cross-instance signaling bus.
+- **Authentication & Room Authorization**: Built-in `authHandler` (supports HTTP `Authorization: Bearer`, query `token`, initial `{ type: "auth", token }` handshake, or pre-authenticated context in `handleConnection(ws, req, preAuth)`), plus `authorizeRoomAction` for `create`/`join`/`leave`.
+- **Anti-Hijack Reconnect Grace**: Disconnect grace windows enforce room password verification (or verified auth identity match) on restore, and check cross-instance ownership before evicting participants.
+- **Reverse-Proxy-Safe Rate Limiting & DoS Protection**: Per-IP (`trustProxy: true` for `X-Forwarded-For`), custom `keyGenerator`, or unique per-connection isolation (never a shared global `"unknown"` bucket); returns `RATE_LIMITED` and closes abusive sockets after `maxViolations`.
+- **Sensitive Log Redaction**: `redactSensitive` automatically scrubs passwords, tokens, and database URI credentials from debug logs.
+- **Lightweight Health & Metrics**: `getHealth()` uses O(1) room count queries (`SCARD` / `countDocuments` / `Map.size`) rather than full-table scans.
+- **Storage Backends**: `MemoryStorage`, `RedisStorage` (multi-instance pub/sub + key TTL crash resilience + owned client graceful shutdown), and `MongoStorage` (single-instance persistence with resilient index initialization).
+- **Dual CJS & Native Node ESM**: Optional `ioredis` / `mongodb` loading works identically in CommonJS and native Node ESM (`createRequire`).
 
 ## Storage Choices
 
 | Backend | Best For | Notes |
 | --- | --- | --- |
-| `MemoryStorage` | Local development, tests, single instance | No persistence, no cross-instance routing |
-| `RedisStorage` | Multi-instance realtime signaling | Uses pub/sub to route signals to sockets on other instances |
-| `MongoStorage` | Persistence and audit-like state | Stores room state, but does not forward realtime messages across instances |
+| `MemoryStorage` | Local development, tests, single instance | O(1) operations, no persistence |
+| `RedisStorage` | Multi-instance realtime signaling | Pub/sub routing, configurable `keyTtlSeconds` (default 3600s), cross-instance disconnect guard |
+| `MongoStorage` | Single-instance state persistence | Persists room metadata; does not route live WebSocket frames across instances |
 
-See [STORAGE_GUIDE.md](docs/STORAGE_GUIDE.md).
+See [STORAGE_GUIDE.md](docs/STORAGE_GUIDE.md) and [PRODUCTION.md](docs/PRODUCTION.md).
 
-## Production Configuration
+## Error Codes
 
-```ts
-const aves = new AvesServer({
-  debug: false,
-  roomTimeout: 5 * 60 * 1000,
-  reconnectGraceMs: 5000,
-  maxMessageSize: 256 * 1024,
-  rateLimit: { maxTokens: 120, refillRate: 30 },
-  logger: {
-    info: (message, context) => logger.info(context, message),
-    warn: (message, context) => logger.warn(context, message),
-    error: (message, context) => logger.error(context, message),
-    debug: (message, context) => logger.debug(context, message),
-  },
-});
-```
-
-## Redis
-
-```ts
-new AvesServer({
-  redis: {
-    host: process.env.REDIS_HOST,
-    port: Number(process.env.REDIS_PORT || 6379),
-    password: process.env.REDIS_PASSWORD,
-  },
-});
-```
-
-## MongoDB
-
-```ts
-new AvesServer({
-  mongo: {
-    uri: process.env.MONGODB_URI,
-    dbName: "aves",
-    collectionPrefix: "aves",
-  },
-});
-```
-
-## Health And Metrics
-
-```ts
-const health = await aves.getHealth();
-const metrics = await aves.getMetrics();
-const storageType = aves.getStorageType();
-```
-
-Expose these from your HTTP server for load balancers and monitoring.
-
-## API
-
-| Method | Returns | Description |
-| --- | --- | --- |
-| `handleConnection(ws, req?)` | `void` | Register a WebSocket connection |
-| `getRoomInfo(roomId)` | `Promise<RoomInfo \| null>` | Inspect one room |
-| `getAllRooms()` | `Promise<RoomInfo[]>` | Inspect all rooms |
-| `getHealth()` | `Promise<HealthStatus>` | Lightweight health summary |
-| `getMetrics()` | `Promise<ServerMetrics>` | Operational metrics |
-| `getStorageType()` | `"memory" \| "redis" \| "mongodb"` | Current storage backend |
-| `getStorage()` | `IDataStorage` | Storage instance for event listeners |
-| `close()` | `Promise<void>` | Close timers, sockets, and storage |
+`INVALID_MESSAGE_FORMAT`, `INVALID_MESSAGE`, `MESSAGE_TOO_LARGE`, `RATE_LIMITED`, `UNAUTHORIZED`, `MAX_ROOMS_REACHED`, `ROOM_NOT_FOUND`, `ROOM_FULL`, `INVALID_PASSWORD`, `ROOM_CREATE_FAILED`, `ROOM_JOIN_FAILED`, `JOIN_ROOM_MISSING_FIELDS`, `ALREADY_JOINED`, `LEAVE_NOT_JOINED`, `LEAVE_USER_MISMATCH`, `SIGNALING_NOT_AUTHENTICATED`, `SIGNALING_FORBIDDEN`, `SIGNALING_TARGET_NOT_FOUND`, `SIGNALING_TARGET_ROOM_MISMATCH`, `SERVER_ERROR`.
 
 ## Protocol
 
-Client to server:
+Client to server: `auth`, `ping`, `pong`, `create-room`, `join-room`, `leave-room`, `offer`, `answer`, `ice-candidate`.
 
-- `create-room`
-- `join-room`
-- `leave-room`
-- `offer`
-- `answer`
-- `ice-candidate`
-
-Server to client:
-
-- `room-created`
-- `room-joined`
-- `room-left`
-- `user-joined`
-- `user-left`
-- `offer`
-- `answer`
-- `ice-candidate`
-- `error`
-
-Errors use:
-
-```ts
-interface SignalingErrorPayload {
-  message: string;
-  code: SignalingErrorCode;
-  stage: "protocol" | "room" | "signaling" | "transport" | "server";
-  retryable: boolean;
-  requestId?: string;
-}
-```
-
-## Production Notes
-
-- Use WSS in production.
-- Put the WebSocket server behind a reverse proxy that supports upgrade headers.
-- Enforce product authentication before or during room join.
-- Use Redis for horizontally scaled realtime signaling.
-- Tune rate limits and message size for your traffic profile.
-- Monitor `getMetrics()` and storage errors.
-
-See [PRODUCTION.md](docs/PRODUCTION.md).
+Server to client: `auth-ok`, `ping`, `pong`, `room-created`, `room-joined`, `room-left`, `user-joined`, `user-left`, `offer`, `answer`, `ice-candidate`, `error`.
 
 MIT
