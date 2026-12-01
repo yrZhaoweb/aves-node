@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20, 22]
+
+    steps:
+      - name: Checkout aves-core (devDependency for integration tests)
+        uses: actions/checkout@v4
+        with:
+          repository: yrZhaoweb/aves-core
+          path: aves-core
+
+      - name: Checkout aves-node
+        uses: actions/checkout@v4
+        with:
+          path: aves-node
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: aves-node/package-lock.json
+
+      - name: Build @yrzhao/aves-core
+        working-directory: aves-core
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install dependencies
+        working-directory: aves-node
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: aves-node
+        run: npm run typecheck
+
+      - name: Run unit, property, and integration tests with 80% coverage gate
+        working-directory: aves-node
+        run: npm run test:coverage -- --runInBand
+
+      - name: Build CJS, ESM, and declarations
+        working-directory: aves-node
+        run: npm run build
+
+      - name: Verify CJS and native Node ESM entry points (including optional Redis loader)
+        working-directory: aves-node
+        run: |
+          node -e "const m = require('./dist/index.js'); if (typeof m.AvesServer !== 'function') process.exit(1);"
+          node --input-type=module -e "import { AvesServer } from './dist/esm/index.js'; const s = new AvesServer({ logger: { error(){}, warn(){}, info(){}, debug(){} } }); const h = await s.getHealth(); if (h.storage !== 'memory') process.exit(1); await s.close();"
+          node --input-type=module -e "import { AvesServer } from './dist/esm/index.js'; const s = new AvesServer({ redis: { host: '127.0.0.1', port: 16379 }, logger: { error(){}, warn(){}, info(){}, debug(){} } }); if (s.getStorageType() !== 'redis') process.exit(1); await s.close();"
+
+      - name: Verify npm package tarball
+        working-directory: aves-node
+        run: npm pack --dry-run
