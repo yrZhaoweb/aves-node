@@ -46,6 +46,15 @@ export abstract class BaseStorage implements IDataStorage {
   }
 
   /**
+   * Returns true if any storage lifecycle listener is registered.
+   * Storage backends use this to skip extra pre-read round trips when no
+   * listeners are attached.
+   */
+  protected hasListeners(): boolean {
+    return this.listeners.length > 0;
+  }
+
+  /**
    * Emit before-change event to all listeners
    * Returns false if any listener cancels the operation
    */

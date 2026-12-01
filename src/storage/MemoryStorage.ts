@@ -30,6 +30,11 @@ export class MemoryStorage extends BaseStorage {
     const shouldProceed = await this.emitBeforeChange(event);
     if (!shouldProceed) return;
 
+    for (const userId of room.participants.keys()) {
+      if (this.userToRoom.get(userId) === roomId) {
+        this.userToRoom.delete(userId);
+      }
+    }
     this.rooms.delete(roomId);
     await this.emitAfterChange(event);
   }
@@ -38,8 +43,19 @@ export class MemoryStorage extends BaseStorage {
     return Array.from(this.rooms.values());
   }
 
+  async getRoomCount(): Promise<number> {
+    return this.rooms.size;
+  }
+
   async roomExists(roomId: string): Promise<boolean> {
     return this.rooms.has(roomId);
+  }
+
+  async markRoomEmpty(roomId: string, timestamp: number): Promise<void> {
+    const room = this.rooms.get(roomId);
+    if (room && room.participants.size === 0) {
+      room.lastEmptyAt = timestamp;
+    }
   }
 
   async setUserRoom(userId: string, roomId: string): Promise<boolean> {
@@ -85,6 +101,7 @@ export class MemoryStorage extends BaseStorage {
     if (!shouldProceed) return false;
 
     room.participants.set(userId, participant);
+    room.lastEmptyAt = undefined;
     await this.emitAfterChange(event);
     return true;
   }
@@ -109,6 +126,9 @@ export class MemoryStorage extends BaseStorage {
     if (!shouldProceed) return;
 
     room.participants.delete(userId);
+    if (room.participants.size === 0) {
+      room.lastEmptyAt = this.now();
+    }
     await this.emitAfterChange(event);
   }
 
@@ -116,7 +136,14 @@ export class MemoryStorage extends BaseStorage {
     roomId: string,
   ): Promise<Map<string, ParticipantInfo>> {
     const room = this.rooms.get(roomId);
-    // Return a shallow copy to prevent external modifications affecting internal state
     return room ? new Map(room.participants) : new Map();
+  }
+
+  async isParticipantOwnedByThisInstance(
+    roomId: string,
+    userId: string,
+  ): Promise<boolean> {
+    const room = this.rooms.get(roomId);
+    return Boolean(room?.participants.has(userId));
   }
 }

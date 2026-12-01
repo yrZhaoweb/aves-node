@@ -93,7 +93,7 @@ export interface RoomData {
   id: string;
   name?: string;
   maxCapacity?: number;
-  password?: string;
+  hasPassword: boolean;
   participantCount: number;
   createdAt: number;
 }
@@ -143,7 +143,7 @@ export function toRoomData(room: Room): RoomData {
     id: room.id,
     name: room.name,
     maxCapacity: room.maxCapacity,
-    password: room.password,
+    hasPassword: Boolean(room.password),
     participantCount: room.participants.size,
     createdAt: room.createdAt,
   };

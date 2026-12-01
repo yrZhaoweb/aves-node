@@ -25,7 +25,8 @@ describe("StorageEvents", () => {
       expect(roomData.id).toBe("room-1");
       expect(roomData.name).toBe("Test Room");
       expect(roomData.maxCapacity).toBe(10);
-      expect(roomData.password).toBe("secret");
+      expect(roomData.hasPassword).toBe(true);
+      expect((roomData as unknown as Record<string, unknown>).password).toBeUndefined();
       expect(roomData.participantCount).toBe(0);
       expect(roomData.createdAt).toBe(1234567890);
     });
@@ -61,7 +62,7 @@ describe("StorageEvents", () => {
 
       expect(roomData.name).toBeUndefined();
       expect(roomData.maxCapacity).toBeUndefined();
-      expect(roomData.password).toBeUndefined();
+      expect(roomData.hasPassword).toBe(false);
     });
   });
 
